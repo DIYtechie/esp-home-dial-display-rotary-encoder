@@ -1,6 +1,7 @@
 from esphome import automation, pins
 import esphome.codegen as cg
 from esphome.components import sensor
+from esphome.components.esp32 import include_builtin_idf_component
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_ID,
@@ -107,6 +108,7 @@ CONFIG_SCHEMA = cv.All(
 
 
 async def to_code(config):
+    include_builtin_idf_component("esp_driver_pcnt")
     var = await sensor.new_sensor(config)
     await cg.register_component(var, config)
 
@@ -154,7 +156,7 @@ async def sensor_viewesmart_rotary_encoder_set_value_to_code(
 ):
     parent = await cg.get_variable(config[CONF_ID])
     var = cg.new_Pvariable(action_id, template_arg, parent)
-    template_ = await cg.templatable(config[CONF_VALUE], args, int)
+    template_ = await cg.templatable(config[CONF_VALUE], args, cg.int32)
     cg.add(var.set_value(template_))
     return var
 
@@ -175,7 +177,7 @@ async def sensor_viewesmart_rotary_encoder_set_max_step_to_code(
 ):
     parent = await cg.get_variable(config[CONF_ID])
     var = cg.new_Pvariable(action_id, template_arg, parent)
-    template_ = await cg.templatable(config[CONF_MAX_STEP], args, int)
+    template_ = await cg.templatable(config[CONF_MAX_STEP], args, cg.int32)
     cg.add(var.set_max_step(template_))
     return var
 

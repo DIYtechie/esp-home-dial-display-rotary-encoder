@@ -4,7 +4,7 @@
 #include <cstdint>
 
 #ifdef USE_ESP_IDF
-#include <driver/pcnt.h>
+#include <driver/pulse_cnt.h>
 #endif
 
 #include "esphome/components/sensor/sensor.h"
@@ -123,7 +123,7 @@ class VieweSmartRotaryEncoderSensor : public sensor::Sensor, public Component {
   VieweSmartRotaryEncoderResolution resolution_{VIEWESMART_ROTARY_ENCODER_1_PULSE_PER_CYCLE};
 
 #ifdef USE_ESP_IDF
-  pcnt_unit_t pcnt_unit_{PCNT_UNIT_0};
+  pcnt_unit_handle_t pcnt_unit_{nullptr};
   bool pcnt_initialized_{false};
 #endif
 
@@ -135,7 +135,7 @@ class VieweSmartRotaryEncoderSensor : public sensor::Sensor, public Component {
 template<typename... Ts> class VieweSmartRotaryEncoderSetValueAction : public Action<Ts...> {
  public:
   explicit VieweSmartRotaryEncoderSetValueAction(VieweSmartRotaryEncoderSensor *encoder) : encoder_(encoder) {}
-  TEMPLATABLE_VALUE(int, value)
+  TEMPLATABLE_VALUE(int32_t, value)
 
   void play(const Ts &...x) override { this->encoder_->set_value(this->value_.value(x...)); }
 
@@ -146,7 +146,7 @@ template<typename... Ts> class VieweSmartRotaryEncoderSetValueAction : public Ac
 template<typename... Ts> class VieweSmartRotaryEncoderSetMaxStepAction : public Action<Ts...> {
  public:
   explicit VieweSmartRotaryEncoderSetMaxStepAction(VieweSmartRotaryEncoderSensor *encoder) : encoder_(encoder) {}
-  TEMPLATABLE_VALUE(int, max_step)
+  TEMPLATABLE_VALUE(int32_t, max_step)
 
   void play(const Ts &...x) override { this->encoder_->set_max_step(this->max_step_.value(x...)); }
 
