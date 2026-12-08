@@ -1,5 +1,7 @@
 #include "viewesmart_knob_button.h"
 
+#include <cinttypes>
+
 #include "esphome/core/log.h"
 
 namespace esphome {
@@ -34,7 +36,7 @@ void VieweSmartKnobButton::loop() {
 void VieweSmartKnobButton::dump_config() {
   LOG_BINARY_SENSOR("", "VieweSmart Knob Button", this);
   LOG_PIN("  Pin: ", this->pin_);
-  ESP_LOGCONFIG(TAG, "  Debounce: %u ms", this->debounce_time_ms_);
+  ESP_LOGCONFIG(TAG, "  Debounce: %" PRIu32 " ms", this->debounce_time_ms_);
 }
 
 float VieweSmartKnobButton::get_setup_priority() const { return setup_priority::IO; }

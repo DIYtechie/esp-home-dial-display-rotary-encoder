@@ -3,33 +3,29 @@
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 
+#ifdef USE_ESP_IDF
+#include <esp_private/esp_clk.h>
+#include <hal/pcnt_ll.h>
+#endif
+
 namespace esphome {
 namespace viewesmart_rotary_encoder {
 
 static const char *const TAG = "viewesmart_rotary";
 
 #ifdef USE_ESP_IDF
-static pcnt_unit_t next_pcnt_unit() {
-  static int unit_index = 0;
-  const pcnt_unit_t unit = static_cast<pcnt_unit_t>(unit_index);
-  unit_index = (unit_index + 1) % SOC_PCNT_UNITS_PER_GROUP;
-  return unit;
-}
-
-static bool configure_pcnt_channel(pcnt_unit_t unit, pcnt_channel_t channel, int pulse_gpio, int control_gpio,
-                                   pcnt_count_mode_t positive_mode, pcnt_count_mode_t negative_mode) {
-  pcnt_config_t config{};
-  config.pulse_gpio_num = pulse_gpio;
-  config.ctrl_gpio_num = control_gpio;
-  config.lctrl_mode = PCNT_MODE_REVERSE;
-  config.hctrl_mode = PCNT_MODE_KEEP;
-  config.pos_mode = positive_mode;
-  config.neg_mode = negative_mode;
-  config.counter_h_lim = INT16_MAX;
-  config.counter_l_lim = INT16_MIN;
-  config.unit = unit;
-  config.channel = channel;
-  return pcnt_unit_config(&config) == ESP_OK;
+static esp_err_t configure_pcnt_channel(pcnt_unit_handle_t unit, pcnt_channel_handle_t *channel, int pulse_gpio,
+                                        int control_gpio, pcnt_channel_edge_action_t positive_mode,
+                                        pcnt_channel_edge_action_t negative_mode) {
+  pcnt_chan_config_t config{};
+  config.edge_gpio_num = pulse_gpio;
+  config.level_gpio_num = control_gpio;
+  esp_err_t error = pcnt_new_channel(unit, &config, channel);
+  if (error == ESP_OK)
+    error = pcnt_channel_set_edge_action(*channel, positive_mode, negative_mode);
+  if (error == ESP_OK)
+    error = pcnt_channel_set_level_action(*channel, PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_INVERSE);
+  return error;
 }
 #endif
 
@@ -49,26 +45,56 @@ void VieweSmartRotaryEncoderSensor::setup() {
   }
 
 #ifdef USE_ESP_IDF
-  this->pcnt_unit_ = next_pcnt_unit();
-  const bool channel_a_ok =
-      configure_pcnt_channel(this->pcnt_unit_, PCNT_CHANNEL_0, this->pin_a_->get_pin(), this->pin_b_->get_pin(),
-                             PCNT_COUNT_INC, PCNT_COUNT_DEC);
-  const bool channel_b_ok =
-      configure_pcnt_channel(this->pcnt_unit_, PCNT_CHANNEL_1, this->pin_b_->get_pin(), this->pin_a_->get_pin(),
-                             PCNT_COUNT_DEC, PCNT_COUNT_INC);
-  if (!channel_a_ok || !channel_b_ok) {
-    ESP_LOGE(TAG, "Failed to configure PCNT quadrature channels");
+  pcnt_unit_config_t unit_config{};
+  unit_config.low_limit = INT16_MIN;
+  unit_config.high_limit = INT16_MAX;
+  unit_config.flags.accum_count = true;
+  pcnt_channel_handle_t channel_a = nullptr;
+  pcnt_channel_handle_t channel_b = nullptr;
+  bool enabled = false;
+  esp_err_t error = pcnt_new_unit(&unit_config, &this->pcnt_unit_);
+  if (error == ESP_OK)
+    error = configure_pcnt_channel(this->pcnt_unit_, &channel_a, this->pin_a_->get_pin(), this->pin_b_->get_pin(),
+                                   PCNT_CHANNEL_EDGE_ACTION_INCREASE, PCNT_CHANNEL_EDGE_ACTION_DECREASE);
+  if (error == ESP_OK)
+    error = configure_pcnt_channel(this->pcnt_unit_, &channel_b, this->pin_b_->get_pin(), this->pin_a_->get_pin(),
+                                   PCNT_CHANNEL_EDGE_ACTION_DECREASE, PCNT_CHANNEL_EDGE_ACTION_INCREASE);
+  if (error == ESP_OK) {
+    // The PCNT driver enables pull-ups when creating channels.
+    this->pin_a_->pin_mode(this->pin_a_->get_flags());
+    this->pin_b_->pin_mode(this->pin_b_->get_flags());
+  }
+  pcnt_glitch_filter_config_t filter_config{};
+  const uint32_t apb_mhz = esp_clk_apb_freq() / 1000000U;
+  filter_config.max_glitch_ns = (PCNT_LL_MAX_GLITCH_WIDTH * 1000U + apb_mhz - 1) / apb_mhz;
+  if (error == ESP_OK)
+    error = pcnt_unit_set_glitch_filter(this->pcnt_unit_, &filter_config);
+  if (error == ESP_OK)
+    error = pcnt_unit_add_watch_point(this->pcnt_unit_, INT16_MIN);
+  if (error == ESP_OK)
+    error = pcnt_unit_add_watch_point(this->pcnt_unit_, INT16_MAX);
+  if (error == ESP_OK) {
+    error = pcnt_unit_enable(this->pcnt_unit_);
+    enabled = error == ESP_OK;
+  }
+  if (error == ESP_OK)
+    error = pcnt_unit_clear_count(this->pcnt_unit_);
+  if (error == ESP_OK)
+    error = pcnt_unit_start(this->pcnt_unit_);
+  if (error != ESP_OK) {
+    ESP_LOGE(TAG, "Failed to configure PCNT quadrature decoder: %s", esp_err_to_name(error));
+    if (enabled)
+      pcnt_unit_disable(this->pcnt_unit_);
+    if (channel_b != nullptr)
+      pcnt_del_channel(channel_b);
+    if (channel_a != nullptr)
+      pcnt_del_channel(channel_a);
+    if (this->pcnt_unit_ != nullptr)
+      pcnt_del_unit(this->pcnt_unit_);
+    this->pcnt_unit_ = nullptr;
     this->mark_failed();
     return;
   }
-
-  // The maximum legacy PCNT filter rejects sub-millisecond electrical spikes
-  // without imposing a software debounce delay on valid quadrature edges.
-  pcnt_set_filter_value(this->pcnt_unit_, 1023);
-  pcnt_filter_enable(this->pcnt_unit_);
-  pcnt_counter_pause(this->pcnt_unit_);
-  pcnt_counter_clear(this->pcnt_unit_);
-  pcnt_counter_resume(this->pcnt_unit_);
   this->pcnt_initialized_ = true;
 #else
   ESP_LOGE(TAG, "The PCNT rotary decoder requires ESP-IDF");
@@ -116,15 +142,13 @@ void VieweSmartRotaryEncoderSensor::loop() {
     return;
   }
 
-  int16_t hardware_delta = 0;
-  if (pcnt_get_counter_value(this->pcnt_unit_, &hardware_delta) != ESP_OK) {
-    ESP_LOGW(TAG, "Failed to read PCNT counter");
+  int hardware_count = 0;
+  const esp_err_t error = pcnt_unit_get_count(this->pcnt_unit_, &hardware_count);
+  if (error != ESP_OK) {
+    ESP_LOGW(TAG, "Failed to read PCNT counter: %s", esp_err_to_name(error));
     return;
   }
-  if (hardware_delta != 0) {
-    pcnt_counter_clear(this->pcnt_unit_);
-    this->raw_count_total_ += hardware_delta;
-  }
+  this->raw_count_total_ = hardware_count;
 #endif
 
   const int32_t current_step_count = this->raw_count_total_ / this->resolution_divider_();
